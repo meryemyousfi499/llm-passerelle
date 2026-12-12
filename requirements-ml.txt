@@ -1,0 +1,9 @@
+# --- Detecteurs ML optionnels (lourds : plusieurs Go avec torch) ---
+# pip install -r requirements.txt -r requirements-ml.txt
+-r requirements.txt
+transformers>=4.40          # ml_classifier (DeBERTa prompt-injection)
+torch>=2.2                  # CPU par defaut ; pour CUDA, suivre https://pytorch.org/get-started/locally/
+sentence-transformers>=3.0  # embeddings
+faiss-cpu>=1.8              # index de similarite (repli NumPy si absent)
+llm-guard>=0.3.14           # llm_guard (impose ses propres versions de transformers/torch : voir README)
+matplotlib>=3.8             # optionnel : scripts/evaluate.py --plot

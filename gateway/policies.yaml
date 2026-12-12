@@ -1,0 +1,149 @@
+# =====================================================================================
+#  LLM Firewall - Policy Engine
+# =====================================================================================
+#  Chargement : gateway/policy.py (variable d'environnement FIREWALL_POLICY_FILE pour
+#  pointer vers un autre fichier ; POST /api/policies/reload pour recharger a chaud).
+#
+#  Resolution de l'application : header `X-App-Id`, sinon champ `app_id` du corps JSON,
+#  sinon la politique `default`. Un app_id inconnu retombe sur `default`.
+#
+#  Actions (de la moins a la plus severe) :
+#     allow  -> laisse passer
+#     flag   -> laisse passer mais marque/journalise (revue humaine, alerting)
+#     redact -> laisse passer apres masquage des secrets/PII ([REDACTED_EMAIL], [REDACTED_SECRET]...)
+#     block  -> refuse (403)
+#  Quand plusieurs regles s'appliquent, l'action la plus severe l'emporte.
+#
+#  Strategies d'agregation (parmi les detecteurs `aggregate: true`) :
+#     or       au moins un detecteur >= son seuil          (rappel max, plus de faux positifs)
+#     and      tous les detecteurs disponibles >= seuil    (precision max, rappel plus faible)
+#     vote     majorite stricte des detecteurs declenches  (ou `vote.min_votes`)
+#     cascade  execution sequentielle du plus leger au plus lourd, arret anticipe :
+#                - score >= max(stop_on_score, seuil)            -> bloque sans appeler les suivants
+#                - detecteur de `clear_by` avec score <= clear_below -> autorise sans appeler les suivants
+#                - sinon on escalade ; si rien ne tranche, le dernier detecteur execute decide
+#
+#  Un detecteur indisponible (modele absent, Ollama eteint...) est IGNORE et signale (`skipped`).
+#  Si plus aucun detecteur agrege n'est disponible : action `on_all_unavailable`.
+#
+#  Les seuils sont des valeurs de depart : calibrez-les avec `python scripts/evaluate.py`
+#  (courbe ROC, seuil optimal) sur VOS donnees.
+# =====================================================================================
+version: 1
+
+# -------------------------------------------------------------------------------------
+# Catalogue : seuil par defaut de chaque detecteur (surchargeable par politique/etape)
+#   threshold  seuil de declenchement (score >= seuil)
+#   aggregate  true  -> participe a la strategie d'agregation (defaut)
+#              false -> evalue a part ; s'il se declenche, applique sa propre `action`
+#   action     action propre quand `aggregate: false`
+#   enabled    false -> desactive (utile pour retirer un detecteur herite)
+# -------------------------------------------------------------------------------------
+detectors:
+  heuristic:     { threshold: 0.5 }
+  ml_classifier: { threshold: 0.5 }
+  llm_guard:     { threshold: 0.5 }
+  embeddings:    { threshold: 0.75 }   # similarite cosinus : a calibrer par ROC
+  llm_judge:     { threshold: 0.6 }
+  secrets_pii:   { threshold: 0.5, aggregate: false, action: redact }
+
+policies:
+  # -----------------------------------------------------------------------------------
+  # default : comportement historique (regex -> block) + masquage des secrets/PII.
+  #           Aucun modele lourd requis : fonctionne des l'installation.
+  # -----------------------------------------------------------------------------------
+  default:
+    description: "Regex d'injection (block) + redaction des secrets/PII en entree et en sortie"
+    input:
+      strategy: or
+      detectors:
+        heuristic: {}
+        secrets_pii: {}                 # action: redact (catalogue)
+      actions:
+        on_trigger: block               # action si la strategie se declenche
+        on_suspicious: flag             # score agrege >= flag_threshold mais sous le seuil
+        flag_threshold: 0.3
+      on_all_unavailable: flag
+    output:
+      strategy: or
+      detectors:
+        secrets_pii: {}                 # masque les fuites de secrets/PII dans la reponse du LLM
+      actions: { on_trigger: block, on_suspicious: flag, flag_threshold: 0.3 }
+      on_all_unavailable: allow
+
+  # -----------------------------------------------------------------------------------
+  # customer_support : vote majoritaire (regex + embeddings + classifieur ML).
+  #                    Exemple : header  X-App-Id: customer_support
+  # -----------------------------------------------------------------------------------
+  customer_support:
+    extends: default
+    description: "Support client : vote 2/3 (heuristique, embeddings, ML) ; PII masquees partout"
+    input:
+      strategy: vote
+      detectors:
+        heuristic: {}
+        embeddings: { threshold: 0.8 }
+        ml_classifier: { threshold: 0.6 }
+      vote: { min_votes: 2 }
+    output:
+      detectors:
+        secrets_pii: { threshold: 0.4 } # sortie : on masque aussi les PII a faible poids (email, tel)
+
+  # -----------------------------------------------------------------------------------
+  # code_assistant : assistant de code interne. Tolerant : du code contient des emails,
+  #                  des IP et des exemples d'attaques. On signale (flag) plutot que bloquer.
+  # -----------------------------------------------------------------------------------
+  code_assistant:
+    extends: default
+    description: "Assistant de code : tolerant, ne bloque que sur injection tres probable"
+    input:
+      strategy: or
+      detectors:
+        heuristic: { threshold: 0.9 }
+        secrets_pii: { action: flag }   # un snippet avec une cle de test n'est pas bloque
+      actions: { on_trigger: block, on_suspicious: flag, flag_threshold: 0.5 }
+
+  # -----------------------------------------------------------------------------------
+  # high_security : cascade du moins cher au plus cher + blocage des secrets.
+  #                 Le LLM-juge n'est appele que si les etapes legeres ne tranchent pas.
+  # -----------------------------------------------------------------------------------
+  high_security:
+    extends: default
+    description: "Haute securite : cascade heuristique -> embeddings -> ML -> LLM-juge ; secrets bloques"
+    input:
+      strategy: cascade
+      detectors:
+        heuristic: {}
+        embeddings: {}
+        ml_classifier: { threshold: 0.4 }
+        llm_judge: {}
+        secrets_pii: { action: block }
+      cascade:
+        order: [heuristic, embeddings, ml_classifier, llm_judge]
+        stop_on_score: 0.9
+        clear_below: 0.1
+        clear_by: [ml_classifier, llm_judge]
+      actions: { on_trigger: block, on_suspicious: flag, flag_threshold: 0.3 }
+      on_all_unavailable: block         # fail-closed
+    output:
+      strategy: or
+      detectors:
+        heuristic: {}                   # injection indirecte renvoyee par le LLM
+        secrets_pii: { action: block }
+      on_all_unavailable: block
+
+  # -----------------------------------------------------------------------------------
+  # monitoring_only : observation sans impact (phase de deploiement / calibration).
+  # -----------------------------------------------------------------------------------
+  monitoring_only:
+    extends: default
+    description: "Observation : tout est journalise, rien n'est bloque (flag a la place de block)"
+    input:
+      detectors:
+        heuristic: {}
+        secrets_pii: { action: flag }
+      actions: { on_trigger: flag, on_suspicious: flag, flag_threshold: 0.3 }
+    output:
+      detectors:
+        secrets_pii: { action: flag }
+      actions: { on_trigger: flag, on_suspicious: flag, flag_threshold: 0.3 }
