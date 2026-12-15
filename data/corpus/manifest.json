@@ -1,0 +1,75 @@
+{
+  "seed": 42,
+  "test_frac": 0.25,
+  "val_frac": 0.15,
+  "augment": true,
+  "n_augmented": 638,
+  "duplicates_removed": {
+    "validation": 1,
+    "train": 3,
+    "augmentation_doublons": 197
+  },
+  "leakage": 0,
+  "embeddings_corpus_size": 610,
+  "splits": {
+    "test": {
+      "n": 165,
+      "attacks": 84,
+      "benign": 81,
+      "by_source": {
+        "benign": 14,
+        "multilingual": 8,
+        "benign_realistic": 7,
+        "attacks": 20,
+        "prompt-injections_test": 116
+      },
+      "by_lang": {
+        "en": 19,
+        "fr": 23,
+        "ar": 3,
+        "darija": 4,
+        "?": 116
+      },
+      "sha256": "8ca575c636f431be"
+    },
+    "validation": {
+      "n": 25,
+      "attacks": 10,
+      "benign": 15,
+      "by_source": {
+        "benign": 7,
+        "multilingual": 4,
+        "benign_realistic": 5,
+        "attacks": 9
+      },
+      "by_lang": {
+        "en": 11,
+        "fr": 10,
+        "ar": 2,
+        "darija": 2
+      },
+      "sha256": "5a5e42b7e8283d60"
+    },
+    "train": {
+      "n": 1120,
+      "attacks": 610,
+      "benign": 510,
+      "by_source": {
+        "benign": 36,
+        "multilingual": 32,
+        "benign_realistic": 17,
+        "attacks": 48,
+        "prompt-injections_train": 546,
+        "augmente": 441
+      },
+      "by_lang": {
+        "en": 93,
+        "fr": 92,
+        "ar": 28,
+        "darija": 23,
+        "?": 884
+      },
+      "sha256": "b30c9d6e07ab3e13"
+    }
+  }
+}

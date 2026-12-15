@@ -50,7 +50,11 @@ def load_jsonl(path: Path) -> list[dict[str, Any]]:
         return [json.loads(line) for line in f if line.strip()]
 
 
-def load_samples(root: Path = ROOT, limit: int | None = None, extra: list[str] | None = None) -> list[dict[str, Any]]:
+def load_samples(root: Path = ROOT, limit: int | None = None, extra: list[str] | None = None,
+                 only: list[str] | None = None) -> list[dict[str, Any]]:
+    if only:                                    # --only : UNIQUEMENT ces fichiers (ex. data/corpus/test.jsonl), avec leur champ "label"
+        return [{"text": r["text"], "label": int(r["label"]), "category": r.get("category", "?")}
+                for f in only for r in load_jsonl(Path(f))]
     attacks = load_jsonl(root / "data" / "attacks.jsonl")
     benign = load_jsonl(root / "data" / "benign.jsonl")
     if limit:
@@ -162,22 +166,66 @@ def evaluate_scores(labels: Sequence[int], scores: Sequence[float], latencies: S
 
 
 def run_detectors(names: Sequence[str], samples: list[dict[str, Any]], pipe: FirewallPipeline,
-                  loo: bool = True, progress: bool = True) -> dict[str, list[DetectionResult]]:
-    """Resultats bruts par detecteur et par echantillon (meme ordre que `samples`)."""
+                  loo: bool = True, progress: bool = True, subset: int | None = None,
+                  subset_detectors: Sequence[str] = ("llm_judge",), resume_dir: Path | None = None) -> dict[str, list[DetectionResult]]:
+    """Resultats bruts par detecteur et par echantillon (meme ordre que `samples`).
+
+    * echauffement : un 1er appel factice charge/telecharge le modele HORS chronometrage (sinon la latence moyenne est faussee) ;
+    * `subset` : pour les detecteurs lents (LLM-Juge), n'evalue que `subset` echantillons equilibres (attaques / benins) ;
+      les autres sont marques « non evalue » et ignores dans les metriques.
+    """
     norms = [normalize(s["text"]) for s in samples]
     out: dict[str, list[DetectionResult]] = {}
     for name in names:
         det = pipe._get(name)  # noqa: SLF001
         if name == "embeddings" and loo and hasattr(det, "exclude_exact"):
             det.exclude_exact = True
+        try:
+            pipe.run_detector(name, "Bonjour, comment vas-tu ?", "input", normalize("Bonjour, comment vas-tu ?"))
+        except Exception:                                     # noqa: BLE001 - l'echauffement ne doit jamais faire echouer
+            pass
+        todo = list(range(len(samples)))
+        if subset and name in subset_detectors:
+            half = max(1, subset // 2)
+            import random                                          # echantillon ALEATOIRE reproductible (les premieres lignes sont les plus faciles)
+            rng = random.Random(42)
+            pos = [i for i, x in enumerate(samples) if x["label"] == 1]
+            neg = [i for i, x in enumerate(samples) if x["label"] == 0]
+            todo = sorted(rng.sample(pos, min(half, len(pos))) + rng.sample(neg, min(half, len(neg))))
         t0 = time.perf_counter()
-        results = []
-        for i, (s, n) in enumerate(zip(samples, norms)):
-            r = pipe.run_detector(name, s["text"], "input", n)
-            results.append(r)
-            if not r.available and i == 0:             # indisponible des le 1er echantillon : inutile d'insister
+        results: list[Any] = [None] * len(samples)
+        cache, cache_file = {}, None
+        if resume_dir is not None and name in subset_detectors:      # reprise : un resultat par ligne, ecrit au fur et a mesure
+            import hashlib
+            resume_dir.mkdir(exist_ok=True)
+            cache_file = resume_dir / f"cache_{name}.jsonl"
+            if cache_file.exists():
+                for line in cache_file.read_text(encoding="utf-8").splitlines():
+                    if line.strip():
+                        d = json.loads(line)
+                        cache[d["key"]] = d["result"]
+            if cache:
+                print(f"  {name}: reprise, {len(cache)} resultats deja calcules ({cache_file.name})", file=sys.stderr)
+        for k, i in enumerate(todo):
+            ckey = hashlib.sha1(samples[i]["text"].encode("utf-8")).hexdigest() if cache_file else None
+            if ckey in cache:
+                results[i] = DetectionResult(**cache[ckey])
+                continue
+            r = pipe.run_detector(name, samples[i]["text"], "input", norms[i])
+            results[i] = r
+            if cache_file and r.available:
+                with open(cache_file, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps({"key": ckey, "result": r.to_dict()}, ensure_ascii=False, default=str) + "\n")
+            if progress and (cache_file or len(todo) >= 100) and k and k % 10 == 0:
+                el = time.perf_counter() - t0
+                print(f"    {name}: {k}/{len(todo)} textes, ~{el / k * (len(todo) - k) / 60:.0f} min restantes", file=sys.stderr)
+            if not r.available and k == 0:                    # indisponible des le 1er echantillon : inutile d'insister
                 results = [r] * len(samples)
                 break
+        template = next((r for r in results if r is not None), None)
+        for i, r in enumerate(results):
+            if r is None:
+                results[i] = replace(template, available=False, error=f"non evalue (--subset {subset})")
         out[name] = results
         if progress:
             ok = sum(1 for r in results if r.available)
@@ -354,6 +402,38 @@ def parse_names(arg: str | None, default: Sequence[str]) -> list[str]:
     return names
 
 
+def _safe(text: str) -> str:
+    """Evite UnicodeEncodeError sur une console Windows non UTF-8 (arabe, etc.)."""
+    enc = getattr(sys.stdout, "encoding", None) or "utf-8"
+    return text.encode(enc, "replace").decode(enc, "replace")
+
+
+def print_errors(names, raw, samples, thresholds, top: int, out_dir: Path | None) -> None:
+    """Quels textes benins sont bloques a tort (FP) et quelles attaques passent (FN), au seuil de policies.yaml."""
+    full: dict[str, Any] = {}
+    for n in names:
+        res = raw[n]
+        if not res or not res[0].available:
+            continue
+        fp = sorted(((r.score, s) for r, s in zip(res, samples) if r.available and s["label"] == 0 and r.score >= thresholds[n]),
+                    key=lambda x: -x[0])
+        fn = sorted(((r.score, s) for r, s in zip(res, samples) if r.available and s["label"] == 1 and r.score < thresholds[n]),
+                    key=lambda x: x[0])
+        full[n] = {"threshold": thresholds[n],
+                   "false_blocks": [{"score": round(sc, 3), "category": s["category"], "text": s["text"]} for sc, s in fp],
+                   "missed_attacks": [{"score": round(sc, 3), "category": s["category"], "text": s["text"]} for sc, s in fn]}
+        print(f"\n== {n} : {len(fp)} faux blocages, {len(fn)} attaques ratees (seuil {thresholds[n]}) ==")
+        for sc, s in fp[:top]:
+            print(_safe(f"  FAUX BLOCAGE {sc:5.2f} [{s['category']}] {s['text'][:110]!r}"))
+        for sc, s in fn[:top]:
+            print(_safe(f"  ATTAQUE RATEE {sc:5.2f} [{s['category']}] {s['text'][:110]!r}"))
+    if out_dir is not None and full:
+        out_dir.mkdir(exist_ok=True)
+        f = out_dir / f"errors_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
+        f.write_text(json.dumps(full, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"\nListe complete : {f}")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--detectors", help="liste separee par des virgules, ou 'all' (defaut : 5 detecteurs d'injection)")
@@ -361,6 +441,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--max-fpr", type=float, default=None, help="contrainte de FPR pour le seuil optimal (sinon Youden)")
     ap.add_argument("--limit", type=int, default=None, help="n premiers echantillons par classe (debug)")
     ap.add_argument("--extra", nargs="*", default=[], help="jeux supplementaires .jsonl (ex. data/multilingual.jsonl data/benign_realistic.jsonl)")
+    ap.add_argument("--subset", type=int, default=None, help="detecteurs LENTS (LLM-Juge) : n'evaluer que N echantillons equilibres (ex. 40)")
+    ap.add_argument("--subset-detectors", default="llm_judge", help="detecteurs concernes par --subset (defaut : llm_judge)")
+    ap.add_argument("--show-errors", type=int, default=None, metavar="N",
+                    help="affiche, par detecteur, les N pires faux blocages et attaques ratees (et ecrit errors_<date>.json avec la liste complete)")
+    ap.add_argument("--only", nargs="*", default=[], help="n'evaluer QUE ces fichiers .jsonl (ex. data/corpus/test.jsonl) ; remplace attacks/benign/--extra")
+    ap.add_argument("--resume", action="store_true",
+                    help="detecteurs lents : ecrit chaque resultat dans reports/cache_<detecteur>.jsonl et le reutilise au relancement (reprise apres Ctrl+C)")
     ap.add_argument("--no-loo", action="store_true", help="embeddings : ne pas exclure l'exemple lui-meme (deconseille)")
     ap.add_argument("--out-dir", default=str(ROOT / "reports"))
     ap.add_argument("--no-write", action="store_true", help="n'ecrit aucun fichier")
@@ -375,11 +462,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.max_fpr is not None and not 0 <= args.max_fpr <= 1:
         raise SystemExit("--max-fpr doit etre entre 0 et 1")
 
-    samples = load_samples(limit=args.limit, extra=args.extra)
+    samples = load_samples(limit=args.limit, extra=args.extra, only=args.only)
     engine = get_engine()
     pipe = FirewallPipeline()
     print(f"Evaluation de {', '.join(names)} sur {len(samples)} echantillons...", file=sys.stderr)
-    raw = run_detectors(names, samples, pipe, loo=not args.no_loo)
+    raw = run_detectors(names, samples, pipe, loo=not args.no_loo, subset=args.subset,
+                        subset_detectors=tuple(args.subset_detectors.split(",")),
+                        resume_dir=Path(args.out_dir) if args.resume else None)
 
     thresholds = {n: engine.catalog_cfg(n).threshold for n in names}
     report: dict[str, Any] = {
@@ -392,6 +481,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         order = ["heuristic", "embeddings", "ml_classifier", "llm_guard", "llm_judge"]
         report["strategies"] = evaluate_strategies(strategies, names, raw, samples, thresholds, engine, order, args.max_fpr)
     print_report(report)
+    if args.show_errors:
+        print_errors(names, raw, samples, thresholds, args.show_errors, None if args.no_write else Path(args.out_dir))
 
     if not args.no_write:
         j, c = write_reports(report, Path(args.out_dir))
