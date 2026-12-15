@@ -308,13 +308,24 @@ class PolicyEngine:
             return self.policies[app_id], app_id
         return self.policies["default"], "default"
 
+    @staticmethod
+    def _describe_stage(st: StagePolicy) -> dict[str, Any]:
+        return {
+            "strategy": st.strategy, "detectors": [c.name for c in st.active()],          # (noms : compatibilite)
+            "detector_cfg": [{"name": c.name, "threshold": c.threshold, "aggregate": c.aggregate,
+                              "action": c.action or st.on_trigger} for c in st.active()],
+            "on_trigger": st.on_trigger, "on_suspicious": st.on_suspicious, "flag_threshold": st.flag_threshold,
+            "min_votes": st.min_votes, "on_all_unavailable": st.on_all_unavailable,
+            "cascade": list(st.cascade.order) if st.strategy == "cascade" else None,
+        }
+
     def describe(self) -> list[dict[str, Any]]:
         out = []
         for p in self.policies.values():
             out.append({
                 "app_id": p.name, "description": p.description,
-                "input": {"strategy": p.input.strategy, "detectors": [c.name for c in p.input.active()]},
-                "output": {"strategy": p.output.strategy, "detectors": [c.name for c in p.output.active()]},
+                "input": self._describe_stage(p.input),
+                "output": self._describe_stage(p.output),
             })
         return out
 

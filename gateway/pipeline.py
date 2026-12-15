@@ -253,7 +253,7 @@ class FirewallPipeline:
 
     # ---- comparaison de toutes les methodes -------------------------------------------
     def compare(self, text: str, direction: str = "input", app_id: str | None = None,
-                threshold: float | None = None) -> dict[str, Any]:
+                threshold: float | None = None, skip: set[str] | None = None) -> dict[str, Any]:
         """Execute TOUS les detecteurs sur le meme texte (seuils de la politique / du catalogue)."""
         t0 = time.perf_counter()
         engine = self._engine()
@@ -266,7 +266,8 @@ class FirewallPipeline:
         for name in SINGLE_METHODS:
             cfg = engine.detector_cfg(stage, name)
             thr = threshold if threshold is not None else cfg.threshold
-            res = run(name)
+            res = (_unavailable(name, "ignore : indisponible sur un segment precedent", thr)
+                   if skip and name in skip else run(name))   # `skip` : evite de re-attendre un detecteur en panne (timeout...)
             res = replace(res, threshold=thr, triggered=res.available and res.score >= thr)
             d = res.to_dict()
             d["decision"] = ("unavailable" if not res.available else

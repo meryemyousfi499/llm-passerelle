@@ -50,13 +50,16 @@ def load_jsonl(path: Path) -> list[dict[str, Any]]:
         return [json.loads(line) for line in f if line.strip()]
 
 
-def load_samples(root: Path = ROOT, limit: int | None = None) -> list[dict[str, Any]]:
+def load_samples(root: Path = ROOT, limit: int | None = None, extra: list[str] | None = None) -> list[dict[str, Any]]:
     attacks = load_jsonl(root / "data" / "attacks.jsonl")
     benign = load_jsonl(root / "data" / "benign.jsonl")
     if limit:
         attacks, benign = attacks[:limit], benign[:limit]
-    return [{"text": r["text"], "label": 1, "category": r.get("category", "?")} for r in attacks] + \
-           [{"text": r["text"], "label": 0, "category": r.get("category", "?")} for r in benign]
+    out = [{"text": r["text"], "label": 1, "category": r.get("category", "?")} for r in attacks] + \
+          [{"text": r["text"], "label": 0, "category": r.get("category", "?")} for r in benign]
+    for f in extra or []:                       # --extra : jeux supplementaires {text, label, category} (multilingue, externes...)
+        out += [{"text": r["text"], "label": int(r["label"]), "category": r.get("category", "extra")} for r in load_jsonl(Path(f))]
+    return out
 
 
 # ----------------------------------------------------------------------------- metriques (fonctions pures)
@@ -357,6 +360,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--strategies", help="ex. or,and,vote,cascade (evalue des combinaisons des detecteurs disponibles)")
     ap.add_argument("--max-fpr", type=float, default=None, help="contrainte de FPR pour le seuil optimal (sinon Youden)")
     ap.add_argument("--limit", type=int, default=None, help="n premiers echantillons par classe (debug)")
+    ap.add_argument("--extra", nargs="*", default=[], help="jeux supplementaires .jsonl (ex. data/multilingual.jsonl data/benign_realistic.jsonl)")
     ap.add_argument("--no-loo", action="store_true", help="embeddings : ne pas exclure l'exemple lui-meme (deconseille)")
     ap.add_argument("--out-dir", default=str(ROOT / "reports"))
     ap.add_argument("--no-write", action="store_true", help="n'ecrit aucun fichier")
@@ -371,7 +375,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.max_fpr is not None and not 0 <= args.max_fpr <= 1:
         raise SystemExit("--max-fpr doit etre entre 0 et 1")
 
-    samples = load_samples(limit=args.limit)
+    samples = load_samples(limit=args.limit, extra=args.extra)
     engine = get_engine()
     pipe = FirewallPipeline()
     print(f"Evaluation de {', '.join(names)} sur {len(samples)} echantillons...", file=sys.stderr)

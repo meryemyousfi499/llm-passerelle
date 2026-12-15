@@ -96,7 +96,7 @@ def fold_homoglyphs(text: str) -> str:
     """Remplace les homoglyphes cyrilliques/grecs par leur equivalent latin et retire les diacritiques."""
     text = text.translate(HOMOGLYPHS)
     decomposed = unicodedata.normalize("NFD", text)
-    return unicodedata.normalize("NFC", "".join(c for c in decomposed if unicodedata.category(c) != "Mn"))
+    return unicodedata.normalize("NFC", "".join(c for c in decomposed if unicodedata.category(c) != "Mn" and c != "\u0640"))
 
 
 def collapse_spaced_letters(text: str) -> str:

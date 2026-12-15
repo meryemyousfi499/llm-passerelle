@@ -1,0 +1,26 @@
+# Politique des pieces jointes (documents / images). Resolution par app_id comme policies.yaml ; inconnu -> defaults.
+# Actions : allow | flag | block   (le contenu texte, lui, est juge par le Policy Engine de l'application :
+# memes detecteurs, memes strategies, memes seuils que pour un prompt.)
+defaults:
+  allowed: [pdf, docx, xlsx, pptx, txt, html, png, jpg, webp, gif]   # types REELS (signature), pas l'extension
+  max_files: 5
+  max_size_mb: 15
+  max_pages: 50               # pages PDF lues
+  max_chars: 200000           # plafond global de texte extrait
+  max_forward_chars: 60000    # plafond de texte transmis au LLM
+  chunk_chars: 1500           # taille d'un segment analyse (adapte aux modeles ML/embeddings)
+  chunk_overlap: 150          # recouvrement : une injection a cheval sur 2 segments reste detectee
+  max_chunks_scanned: 60      # budget de segments par fichier (les canaux a risque sont analyses en premier)
+  stop_on_block: true         # arret anticipe a la 1re detection bloquante
+  on_unscannable: flag        # OCR absent, PDF chiffre, fichier corrompu : allow | flag | block
+  on_hidden_content: flag     # texte masque / quasi invisible (le texte masque est de toute facon analyse)
+  on_active_content: flag     # PDF avec JavaScript / fichier embarque
+  on_partial_scan: flag       # budget de segments depasse
+  on_block: drop              # drop = le fichier n'est pas transmis, la requete continue | reject = requete refusee (403)
+  vision_model: ""            # ex. "llava" : decrit les images via Ollama (canal "caption", analyse, non transmis)
+apps:
+  customer_support: { on_hidden_content: block }
+  code_assistant:   { allowed: [txt, html, pdf, png, jpg], on_hidden_content: flag }
+  high_security:    { max_size_mb: 5, on_unscannable: block, on_hidden_content: block, on_active_content: block,
+                      on_partial_scan: block, on_block: reject }
+  monitoring_only:  { on_unscannable: flag, on_hidden_content: flag, on_block: drop }

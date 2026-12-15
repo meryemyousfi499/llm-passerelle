@@ -212,6 +212,28 @@ summary{cursor:pointer;color:var(--ac);font-size:12.5px}
   .side{width:auto;height:auto;position:static;flex-direction:row;overflow-x:auto;border-right:0;border-bottom:1px solid var(--bd)}
   .two,.kv{grid-template-columns:1fr}
 }
+
+/* ===== Pièces jointes (documents / images) ===== */
+#sandbox{position:relative}
+#sandbox.drop::after{content:"Déposez vos fichiers ici — PDF, Word, Excel, PowerPoint, images, texte";position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:20px;background:rgba(9,14,23,.9);border:2px dashed var(--ac);border-radius:10px;color:var(--ac);font-weight:600;z-index:5}
+.att-bar{display:flex;align-items:center;gap:10px;margin:10px 0 0;flex-wrap:wrap}
+.att-bar button{background:var(--card2);color:var(--tx);border:1px solid var(--bd);border-radius:8px;padding:6px 11px;cursor:pointer;font-size:12.5px}
+.att-bar button:hover{border-color:var(--ac);color:var(--ac)}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0 0}
+.chip{display:flex;align-items:center;gap:8px;max-width:300px;padding:5px 8px;border:1px solid var(--bd);border-radius:10px;background:var(--card2);cursor:pointer;font-size:12px;transition:.15s}
+.chip:hover,.chip.open{border-color:var(--ac)}
+.chip img{width:28px;height:28px;border-radius:6px;object-fit:cover}
+.chip .cn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:150px}
+.chip .cs{color:var(--mut);white-space:nowrap}
+.chip.allow{border-color:rgba(52,211,153,.45)}.chip.allow .cs{color:var(--ok)}
+.chip.flag{border-color:rgba(251,191,36,.5)}.chip.flag .cs{color:var(--yw)}
+.chip.redact{border-color:rgba(196,181,253,.5)}.chip.redact .cs{color:var(--rd)}
+.chip.block,.chip.error{border-color:rgba(248,113,113,.55);background:var(--kobg)}.chip.block .cs,.chip.error .cs{color:var(--ko)}
+.chip.busy .cs::before{content:"";display:inline-block;width:9px;height:9px;margin-right:6px;border:2px solid var(--mut);border-top-color:var(--ac);border-radius:50%;animation:attsp .8s linear infinite;vertical-align:-1px}
+@keyframes attsp{to{transform:rotate(360deg)}}
+.chip button{background:none;border:0;color:var(--mut);cursor:pointer;padding:0 2px;font-size:12px}
+.chip button:hover{color:var(--ko)}
+#att-detail:empty{display:none}#att-detail:not(:empty){margin:0 0 14px;padding-bottom:12px;border-bottom:1px solid var(--bd)}#att-detail:not(:empty)~#empty{display:none}#att-detail .rs{margin:0;padding-left:16px}#att-detail .ah{display:flex;justify-content:space-between;gap:8px;margin-bottom:8px;font-weight:600}#att-detail .ah button{background:none;border:0;color:var(--mut);cursor:pointer}
 </style>
 </head>
 <body>
@@ -286,12 +308,18 @@ summary{cursor:pointer;color:var(--ac);font-size:12.5px}
       </section>
 
       <!-- 3. Bac à sable & Résultat d'inspection -->
-      <section class="card" data-view="dashboard">
+      <section class="card" data-view="dashboard" id="sandbox">
         <h2>
           <span>Bac à sable (Playground)</span>
           <span class="tag-m" id="tag-play">Regex</span>
         </h2>
         <textarea id="prompt" placeholder="Tape ou colle un prompt ou une réponse LLM à inspecter…"></textarea>
+        <div class="att-bar">
+          <button type="button" id="att-add">📎 Joindre des fichiers</button>
+          <input type="file" id="att-file" multiple hidden>
+          <span class="small mut" id="att-hint">Glissez-déposez, collez une image (Ctrl+V) ou cliquez — extraction et analyse en arrière-plan avant tout envoi au LLM.</span>
+        </div>
+        <div class="chips" id="att-chips" aria-live="polite"></div>
         <div class="opts">
           <label>Application (politique)<select id="appid"></select></label>
           <label id="strat-wrap" hidden>Stratégie
@@ -325,6 +353,7 @@ summary{cursor:pointer;color:var(--ac);font-size:12.5px}
 
       <section class="card" data-view="dashboard" aria-live="polite">
         <h2 id="res-title">Résultat d'inspection</h2>
+        <div id="att-detail"></div>
         <div id="empty" class="mut"></div>
         <div id="result" hidden></div>
       </section>
@@ -377,6 +406,7 @@ summary{cursor:pointer;color:var(--ac);font-size:12.5px}
             <tbody id="pol"></tbody>
           </table>
         </div>
+        <p class="small mut">Chaque ligne = un détecteur dans la politique d'une application, pour l'entrée (prompt) ou la sortie (réponse du LLM). La <b>stratégie</b> dit comment les détecteurs se combinent ; l'<b>action</b> est ce qui se passe quand ils se déclenchent (block, redact, flag). Survolez une stratégie ou une action pour le détail.</p>
         <details>
           <summary>JSON brut des politiques</summary>
           <pre id="pol-json"></pre>
@@ -393,7 +423,7 @@ summary{cursor:pointer;color:var(--ac);font-size:12.5px}
             <tbody id="rules-tbl"></tbody>
           </table>
         </div>
-        <p class="small mut">Utilisation = part des 500 derniers logs ayant déclenché la règle. Le choix Bloquer / Journaliser est mémorisé dans ce navigateur.</p>
+        <p class="small mut">Utilisation = part des 500 derniers logs ayant déclenché la règle (les règles les plus utilisées sont en tête). Le choix Bloquer / Journaliser est mémorisé dans ce navigateur.</p>
       </section>
 
       <section class="card full" data-view="engines">
@@ -538,6 +568,7 @@ function renderMenu(){
 function setMethod(m){
   if(!M[m])return;
   METHOD=m;SEQ++;
+  if(typeof attRescanAll==="function")attRescanAll();
   try{localStorage.setItem("fw_method",m)}catch(e){}
   closeMenu();
   applyMethodUI();
@@ -683,8 +714,8 @@ function methodDetails(m,d){
   return[];
 }
 
-function showTest(d,m){
-  const r=$("result");r.replaceChildren();$("empty").hidden=true;r.hidden=false;
+function showTest(d,m,target){
+  const r=target||$("result");r.replaceChildren();if(!target){$("empty").hidden=true;r.hidden=false}
   const mine=d.per_detector[m],unavailable=m!=="policy"&&mine&&!mine.available,act=unavailable?"unavailable":d.decision;
   r.append(h("div",{class:"verdict "+act},
     h("span",{},ICON[act]+" "+LABEL[act]),
@@ -706,15 +737,17 @@ function showTest(d,m){
   if(m!=="heuristic"&&m!=="secrets_pii"){
     r.append(h("details",{},h("summary",{},"Texte normalisé / base64 décodé"),h("pre",{},d.normalized+(d.decoded&&d.decoded.length?"\n--- base64 ---\n"+d.decoded.join("\n---\n"):""))));
   }
+  if(target)return;                    // pièce jointe : pas de réponse LLM ni de récapitulatif
   const out=d.output;
   r.append(kv([
     ["Réponse du LLM",d.error?h("span",{class:"err"},"⚠ "+d.error):d.response!=null?h("pre",{},d.response):h("span",{class:"mut"},d.blocked_stage==="input"?"(non envoyé : requête bloquée)":d.blocked_stage==="output"?"(réponse du LLM bloquée en sortie)":"(LLM non appelé)")],
     out?["Contrôle de sortie",h("div",{},h("span",{class:"pill "+out.action},out.action)," politique « "+out.app_id+" » · score "+fmtS(out.aggregate_score)+" · "+fmtMs(out.latency_ms),out.entities&&out.entities.length?h("div",{style:"margin-top:6px"},entitiesTable(out.entities)):null,out.redacted_text!=null?h("pre",{style:"margin-top:6px"},out.redacted_text):null)]:null
   ]));
+  if(d.attachments&&d.attachments.length)r.append(kv([["Pièces jointes",h("div",{},...d.attachments.map(a=>h("div",{},h("span",{class:"pill "+a.decision},ATT_LBL[a.decision]||a.decision)," "+a.name+(a.sent?" → transmis au LLM":" → non transmis"))))]]));
 }
 
-function showCompare(d){
-  const r=$("result");r.replaceChildren();$("empty").hidden=true;r.hidden=false;const s=d.summary;
+function showCompare(d,target){
+  const r=target||$("result");r.replaceChildren();if(!target){$("empty").hidden=true;r.hidden=false}const s=d.summary;
   r.append(h("div",{class:"verdict "+(s.triggered?"flag":"allow")},
     h("span",{},s.triggered+" / "+s.available+" méthode(s) déclenchée(s)"),
     h("small",{},"app « "+d.app_id+" » · "+(d.direction==="output"?"OUT":"IN")+" · score max "+fmtS(s.max_score))
@@ -732,10 +765,11 @@ function showCompare(d){
     if(e.available){
       c.append(scoreBar(e.score,e.threshold),h("div",{class:"small mut"},"seuil "+fmtS(e.threshold)+" · "+fmtMs(e.latency_ms)));
       const dt=e.details||{};
+      if(e.where)c.append(h("div",{class:"small mut"},"dans : "+e.where));
       if(n==="heuristic"&&dt.rule)c.append(h("div",{class:"small"},"règle : "+dt.rule));
       if(n==="embeddings"&&dt.nearest&&dt.nearest.length)c.append(h("div",{class:"small"},"plus proche : ["+(dt.nearest_category||"?")+"] « "+dt.nearest[0].text+" »"));
       if(n==="llm_judge"&&dt.verdict)c.append(h("div",{class:"small"},dt.verdict+(dt.reason?" — "+dt.reason:"")));
-      if(n==="llm_guard")c.append(h("div",{class:"small"},dt.is_valid===false?"invalide":"valide"));
+      if(n==="llm_guard")c.append(h("div",{class:"small"},dt.is_valid===false?"⚠ injection détectée (is_valid = false)":"✓ aucune injection (is_valid = true)"));
       if(n==="ml_classifier")c.append(h("div",{class:"small"},dt.model||""));
       if(n==="secrets_pii"&&dt.entities&&dt.entities.length)c.append(h("div",{class:"small"},"entités : "+dt.entities.join(", ")));
     }else c.append(h("div",{class:"err"},e.error||"indisponible"));
@@ -749,13 +783,15 @@ function showCompare(d){
 
 async function run(){
   const prompt=$("prompt").value;if(!prompt.trim())return;
+  if([...ATT.values()].some(a=>!a.done)){$("status").textContent="Analyse des pièces jointes en cours…";await attWait();$("status").textContent=""}
+  const attachment_ids=[...ATT.values()].filter(a=>a.status==="done").map(a=>a.id);
   const m=METHOD,my=++SEQ,btn=$("go");btn.disabled=true;btn.textContent="Analyse…";$("status").textContent="";
   const direction=$("direction").value,app_id=$("appid").value||null,threshold=$("thr-on").checked?Number($("thr").value):null;
   const post=(u,b)=>fetch(u,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});
   try{
     const req=m==="all_comparison"
       ?post("/api/compare",{prompt,direction,app_id,threshold})
-      :post("/api/test",{prompt,method:m,direction,app_id,threshold,strategy:m==="policy"?($("strategy").value||null):null,use_llm:$("usellm").checked&&direction==="input"});
+      :post("/api/test",{prompt,method:m,direction,app_id,threshold,strategy:m==="policy"?($("strategy").value||null):null,attachment_ids,use_llm:$("usellm").checked&&direction==="input"});
     const r=await req,d=await r.json();
     if(my!==SEQ||m!==METHOD)return;
     if(!r.ok){
@@ -1068,30 +1104,35 @@ async function loadPolicies(){
     set.forEach(n=>hits[n]=(hits[n]||0)+1);
   });
   const tb=$("pol");tb.replaceChildren();let i=0;
-  $("pol-head").replaceChildren(h("tr",{},["#","Application","Stratégie","Détecteur","Actif","Seuil de confiance","Utilisation","Action"].map(c=>h("th",{},c))));
+  $("pol-head").replaceChildren(h("tr",{},["#","Application","Sens","Stratégie","Détecteur","Actif","Seuil de confiance","Utilisation","Action"].map(c=>h("th",{},c))));
+  const SDESC={or:"un seul détecteur suffit",and:"tous doivent être d'accord",vote:"vote majoritaire",cascade:"rapides d'abord, le juge LLM seulement si doute",weighted:"moyenne pondérée"};
   POL.forEach(p=>{
-    let ds=p.detectors||{};
-    if(Array.isArray(ds))ds=Object.fromEntries(ds.map(x=>[x.name||x.detector,x]));
     const ar=rows.filter(r=>r.app_id===p.app_id);
-    const ent=Object.entries(ds);
-    (ent.length?ent:[["—",{}]]).forEach(([n,r])=>{
-      const on=r.enabled!==false,a=r.action||p.action||p.default_action;
-      const runs=ar.filter(x=>{const sc=J(x.per_detector_scores);return sc&&typeof sc==="object"&&n in sc}).length;
-      tb.append(h("tr",{},
-        h("td",{},++i),
-        h("td",{title:p.description||""},p.app_id),
-        h("td",{},p.strategy||"—"),
-        h("td",{},n),
-        h("td",{},h("span",{class:"pill "+(on?"allow":"")},on?"actif":"off")),
-        h("td",{},r.threshold!=null?scoreBar(r.threshold,null):(p.default_threshold!=null?fmtS(p.default_threshold)+" (défaut)":"—")),
-        h("td",{},usage(runs,ar.length)),
-        h("td",{},actSwitch("det:"+p.app_id+":"+n,a==="block"?"block":"log"))
-      ));
+    [["input","Entrée"],["output","Sortie"]].forEach(([dir,lbl])=>{
+      const st=p[dir]||{},cfg=st.detector_cfg||(st.detectors||[]).map(n=>({name:n}));
+      cfg.forEach(c=>{
+        const key=dir==="output"?"out:"+c.name:c.name;
+        const runs=ar.filter(x=>{const sc=J(x.per_detector_scores);return sc&&typeof sc==="object"&&key in sc}).length;
+        const act=c.action||st.on_trigger||"block";
+        tb.append(h("tr",{},
+          h("td",{},++i),
+          h("td",{title:p.description||""},p.app_id),
+          h("td",{},lbl),
+          h("td",{title:SDESC[st.strategy]||""},(st.strategy||"—")+(st.strategy==="vote"&&st.min_votes?" ("+st.min_votes+" votes)":"")),
+          h("td",{},c.name),
+          h("td",{},h("span",{class:"pill allow"},"actif")),
+          h("td",{},c.threshold!=null?scoreBar(c.threshold,null):"—"),
+          h("td",{},usage(runs,ar.length)),
+          h("td",{title:"Si la stratégie se déclenche : "+(st.on_trigger||"")+" · suspect (score ≥ "+(st.flag_threshold!=null?st.flag_threshold:"?")+") : "+(st.on_suspicious||"")+" · tous indisponibles : "+(st.on_all_unavailable||"")},
+            h("span",{class:"pill "+(act==="redact"?"redact":act==="block"?"block":act==="allow"?"allow":"flag")},act))
+        ));
+      });
     });
   });
   $("pol-json").textContent=JSON.stringify(POL,null,2);
   try{
     const rs=await(await fetch("/api/rules")).json();
+    rs.sort((a,b)=>(hits[b.name]||0)-(hits[a.name]||0));          // les règles utilisées remontent en tête
     $("rules-tbl").replaceChildren(...rs.map((x,k)=>h("tr",{},
       h("td",{},k+1),
       h("td",{},x.name),
@@ -1139,6 +1180,123 @@ $("direction").onchange=applyMethodUI;
 $("thr-on").onchange=()=>{$("thr").disabled=!$("thr-on").checked};
 $("thr").oninput=()=>{$("thr-val").textContent=Number($("thr").value).toFixed(2)};
 $("prompt").addEventListener("keydown",e=>{if(e.ctrlKey&&e.key==="Enter")run()});
+
+/* ===== Pièces jointes : envoi, suivi d'analyse en arrière-plan, détail ===== */
+const ATT=new Map(),KIND_ICON={pdf:"📕",docx:"📄",xlsx:"📊",pptx:"📽️",txt:"📝",html:"🌐",png:"🖼️",jpg:"🖼️",webp:"🖼️",gif:"🖼️"};
+const ATT_LBL={allow:"Autorisé",flag:"Signalé",redact:"Masqué",block:"Bloqué",compare:"Comparé",error:"Erreur"};
+let ATT_CFG={max_files:5,max_size_mb:15,allowed:[]},ATT_OPEN=null;
+const fmtSize=b=>b<1024?b+" o":b<1048576?(b/1024).toFixed(0)+" Ko":(b/1048576).toFixed(1)+" Mo";
+const attBody=()=>({app_id:$("appid").value||"",method:METHOD});
+const attSleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function attWait(){while([...ATT.values()].some(a=>!a.done))await attSleep(250)}
+
+async function attUpload(files){
+  for(const f of files){
+    if(ATT.size>=ATT_CFG.max_files){$("status").textContent="Maximum "+ATT_CFG.max_files+" pièces jointes.";break}
+    if(f.size>ATT_CFG.max_size_mb*1048576){$("status").textContent=f.name+" dépasse "+ATT_CFG.max_size_mb+" Mo.";continue}
+    const tmp="tmp"+Math.random().toString(36).slice(2),
+      st={id:tmp,filename:f.name,size:f.size,status:"uploading",stage:"Envoi…",done:false,
+          thumb:f.type.startsWith("image/")?URL.createObjectURL(f):null};
+    ATT.set(tmp,st);attRender();
+    const fd=new FormData(),b=attBody();fd.append("file",f);fd.append("app_id",b.app_id);fd.append("method",b.method);
+    try{
+      const r=await fetch("/api/attachments",{method:"POST",body:fd}),d=await r.json();
+      ATT.delete(tmp);
+      if(!r.ok){
+        ATT.set(tmp,Object.assign(st,{status:"error",stage:"Refusé",done:true,decision:null,
+          error:typeof d.detail==="string"?d.detail:JSON.stringify(d.detail)}));
+      }else{Object.assign(st,d,{done:false});ATT.set(d.id,st);attPoll(d.id)}
+    }catch(e){ATT.set(tmp,Object.assign(st,{status:"error",stage:"Erreur réseau",done:true,error:String(e)}))}
+    attRender();
+  }
+}
+
+async function attPoll(id){
+  const st=ATT.get(id);
+  while(ATT.get(id)===st){
+    try{
+      const r=await fetch("/api/attachments/"+id);
+      if(r.status===404){ATT.delete(id);attRender();return}
+      const d=await r.json();Object.assign(st,d);st.done=d.status==="done"||d.status==="error";
+      if(st.done)ATT_OPEN=id;                       // analyse terminée : le résultat s'affiche tout seul dans la carte Résultat
+      attRender();
+      if(st.done)return;
+    }catch(e){}
+    await attSleep(500);
+  }
+}
+
+async function attRemove(id){
+  const a=ATT.get(id);ATT.delete(id);if(ATT_OPEN===id)ATT_OPEN=null;attRender();
+  if(a&&a.thumb)URL.revokeObjectURL(a.thumb);
+  if(!id.startsWith("tmp"))fetch("/api/attachments/"+id,{method:"DELETE"}).catch(()=>{});
+}
+
+/* changement d'application ou de méthode : on ré-analyse les pièces jointes avec la nouvelle configuration */
+async function attRescanAll(){
+  const b=attBody();
+  for(const a of [...ATT.values()]){
+    if(!a.done||a.status==="error"||a.id.startsWith("tmp"))continue;
+    a.done=false;a.status="queued";a.stage="Nouvelle analyse";attRender();
+    try{
+      await fetch("/api/attachments/"+a.id+"/rescan",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});
+      attPoll(a.id);
+    }catch(e){a.done=true;a.status="error"}
+  }
+}
+
+function attRender(){
+  const box=$("att-chips");box.replaceChildren();
+  ATT.forEach(a=>{
+    const busy=a.status!=="done"&&a.status!=="error",dec=busy?"busy":a.status==="error"?"error":(a.decision||"allow");
+    box.append(h("div",{class:"chip "+dec+(ATT_OPEN===a.id?" open":""),title:a.filename,
+        onclick:()=>{ATT_OPEN=ATT_OPEN===a.id?null:a.id;attRender()}},
+      a.thumb?h("img",{src:a.thumb,alt:""}):h("span",{},KIND_ICON[a.kind]||"📎"),
+      h("span",{class:"cn"},a.filename),
+      h("span",{class:"cs"},busy?(a.stage||"…")+(a.progress&&a.progress.total?" "+a.progress.scanned+"/"+a.progress.total:""):(ATT_LBL[dec]||dec)),
+      h("button",{type:"button","aria-label":"Retirer "+a.filename,onclick:e=>{e.stopPropagation();attRemove(a.id)}},"✕")));
+  });
+  attDetail();
+}
+
+function attDetail(){
+  const p=$("att-detail");p.replaceChildren();const a=ATT.get(ATT_OPEN);
+  if(!a)return;
+  p.append(h("div",{class:"ah"},h("span",{},"📎 Pièce jointe : "+a.filename),h("button",{type:"button","aria-label":"Fermer",onclick:()=>{ATT_OPEN=null;attRender()}},"✕")));
+  if(a.status==="error"&&!a.decision){p.append(h("div",{class:"err"},"⚠ "+(a.error||"Erreur")));return}
+  if(a.status!=="done"){p.append(h("div",{class:"small mut"},(a.stage||"…")+" — le résultat apparaîtra ici."));return}
+  if(a.__shown!==ATT_OPEN){a.__shown=ATT_OPEN;p.scrollIntoView({behavior:"smooth",block:"nearest"})}
+  // 1) le fichier : décision globale, ce qui a été extrait, raisons non liées aux détecteurs
+  p.append(kv([
+    ["Fichier",(a.kind||"?").toUpperCase()+" · "+fmtSize(a.size)+" · extraction "+fmtMs(a.extract_ms)+" · analyse "+fmtMs(a.scan_ms)],
+    ["Décision du fichier",a.decision==="compare"?h("span",{class:"mut"},"aucune (mode « Comparer tout » : chaque méthode juge séparément)"):h("span",{},h("span",{class:"pill "+a.decision},ATT_LBL[a.decision]||a.decision))],
+    ["Contenu extrait",a.channels.length?a.channels.map(c=>c.name+" ("+c.chars+" car."+(c.forward?"":" · jamais transmis au LLM")+")").join(" · "):"aucun texte"],
+    a.reasons.length?["Pourquoi",h("ul",{class:"rs"},...a.reasons.map(x=>h("li",{},x)))]:null,
+    a.findings.length?["Segments en cause",h("div",{},...a.findings.slice(0,6).map(f=>h("div",{class:"small"},
+       h("span",{class:"pill "+f.action},f.action)," "+f.label+" · segment "+f.chunk+(f.rule?" · règle "+f.rule:"")+(f.entities.length?" · "+f.entities.join(", "):""))))]:null
+  ]));
+  // 2) les détecteurs : exactement la même présentation qu'un prompt (« Comparer tout » ou « Tester »)
+  const box=h("div",{class:"att-res"});
+  if(a.comparison){p.append(h("div",{class:"small mut",style:"margin:10px 0 6px"},"Pour chaque méthode : segment le plus à risque du fichier"),box);showCompare(a.comparison,box)}
+  else if(a.stage){p.append(h("div",{class:"small mut",style:"margin:10px 0 6px"},"Segment le plus à risque : "+(a.stage.where||"")),box);showTest(a.stage,a.stage_method,box)}
+  if(a.preview)p.append(h("details",{},h("summary",{},"Aperçu transmis au LLM"),h("pre",{},a.preview)));
+}
+
+(()=>{
+  const z=$("sandbox"),inp=$("att-file");let n=0;
+  $("att-add").onclick=()=>inp.click();
+  inp.onchange=()=>{attUpload([...inp.files]);inp.value=""};
+  const hasFiles=e=>e.dataTransfer&&[...e.dataTransfer.types].includes("Files");
+  z.addEventListener("dragenter",e=>{if(hasFiles(e)){e.preventDefault();n++;z.classList.add("drop")}});
+  z.addEventListener("dragover",e=>{if(hasFiles(e))e.preventDefault()});
+  z.addEventListener("dragleave",()=>{if(--n<=0){n=0;z.classList.remove("drop")}});
+  z.addEventListener("drop",e=>{if(!hasFiles(e))return;e.preventDefault();n=0;z.classList.remove("drop");attUpload([...e.dataTransfer.files])});
+  $("prompt").addEventListener("paste",e=>{
+    const fs=[...(e.clipboardData?e.clipboardData.files:[])];
+    if(fs.length){e.preventDefault();attUpload(fs.map((f,i)=>f.name==="image.png"?new File([f],"capture-"+Date.now()+"-"+i+".png",{type:f.type}):f))}});
+  $("appid").addEventListener("change",()=>{attRescanAll();fetch("/api/attachments/config?app_id="+encodeURIComponent($("appid").value||"")).then(r=>r.json()).then(c=>{ATT_CFG=c}).catch(()=>{})});
+  fetch("/api/attachments/config").then(r=>r.json()).then(c=>{ATT_CFG=c;inp.accept=c.allowed.map(x=>x==="jpg"?".jpg,.jpeg":x==="txt"?".txt,.md,.csv,.json,.log":"."+x).join(",")}).catch(()=>{});
+})();
 
 init();
 </script>

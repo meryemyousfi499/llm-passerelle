@@ -49,4 +49,4 @@ def test_api_test_block_and_allow(client):
 
 def test_index_served(client):
     c, _ = client
-    assert "Plateforme de test" in c.get("/").text
+    assert "Bac à sable" in c.get("/").text

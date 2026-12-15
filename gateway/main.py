@@ -15,30 +15,62 @@ from detectors.secrets_pii import SecretsPIIDetector
 from gateway.pipeline import (METHOD_CHOICES, SINGLE_METHODS, ChatOutcome, StageReport,
                               analyze, analyze_full, get_pipeline)  # noqa: F401  (analyze* : API historique)
 from gateway.policy import ACTIONS, SEVERITY, STRATEGIES, PolicyError, decide, get_engine, reload_engine  # noqa: F401
+from gateway import attachments as att
 from storage import db
 
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434/api/generate")
 OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "llama3.2:3b")
+OLLAMA_VISION_MODEL = os.environ.get("OLLAMA_VISION_MODEL", "")   # ex. llava : transmet les images autorisees
 
 app = FastAPI(title="LLM Firewall")
 db.init_db()
 get_engine()          # echec rapide si policies.yaml est invalide
+app.include_router(att.router)      # /api/attachments : documents et images (extraction en arriere-plan)
 
 _redactor = SecretsPIIDetector()
 
 
-async def call_llm(prompt: str) -> str:
+async def call_llm(prompt: str, images: Optional[list] = None) -> str:
+    payload = {"model": OLLAMA_VISION_MODEL if images else OLLAMA_MODEL, "prompt": prompt, "stream": False,
+               "keep_alive": os.environ.get("OLLAMA_KEEP_ALIVE", "30m")}
+    if images:
+        payload["images"] = images
     async with httpx.AsyncClient(timeout=180) as client:
-        r = await client.post(
-            OLLAMA_URL,
-            json={"model": OLLAMA_MODEL, "prompt": prompt, "stream": False},
-        )
+        r = await client.post(OLLAMA_URL, json=payload)
         r.raise_for_status()
         return r.json()["response"]
 
 
 async def _llm(prompt: str) -> str:
     return await call_llm(prompt)          # resolu a l'appel : remplacable par monkeypatch dans les tests
+
+
+def _llm_for(ctx):
+    """LLM enrichi des pieces jointes AUTORISEES (le prompt, lui, a deja ete inspecte par le pipeline)."""
+    if not ctx or not ctx.has_content:
+        return _llm
+
+    async def with_docs(prompt: str) -> str:
+        full = att.compose(prompt, ctx)
+        return await (call_llm(full, ctx.images) if ctx.images else _llm(full))
+    return with_docs
+
+
+async def _attachments(req, app_id, mode, method):
+    """Resout les pieces jointes cote serveur (attente, re-analyse si besoin) ; None si aucune."""
+    if not req.attachment_ids:
+        return None
+    try:
+        ctx = await run_in_threadpool(att.resolve, req.attachment_ids, app_id, mode, method)
+    except att.AttachmentError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+    if ctx.rejected:
+        raise HTTPException(
+            status_code=403,
+            detail={"blocked": True, "stage": "attachment", "action": "block", "app_id": app_id or "default",
+                    "message": f"Piece jointe bloquee : {ctx.rejected['name']} - " + "; ".join(ctx.rejected["reasons"])},
+            headers={"X-Firewall-Action": "block", "X-Firewall-App": app_id or "default"})
+    return ctx
 
 
 def safe_excerpt(text: str, n: int = 80) -> str:
@@ -55,6 +87,7 @@ class _Options(BaseModel):
     method: Optional[str] = None                      # nom de detecteur (mode single) ou "policy"
     strategy: Optional[str] = None                    # surcharge : vote | or | and | cascade
     threshold: Optional[float] = Field(None, ge=0.0, le=1.0)
+    attachment_ids: list[str] = Field(default_factory=list, max_length=10)   # pieces jointes deja envoyees a /api/attachments
 
     @field_validator("strategy", mode="before")
     @classmethod
@@ -111,6 +144,8 @@ def _summary_extra(inp: StageReport, out: Optional[StageReport]) -> dict[str, An
         "flags": inp.flags, "variant": inp.variant, "base64_found": len(inp.decoded),
         "entities": sorted({e["type"] for e in inp.entities} | ({e["type"] for e in out.entities} if out else set())),
         "requested_app_id": inp.requested_app_id,
+        # TOUTES les regles declenchees (pas seulement la 1re) : alimente la colonne « Utilisation » du Policy Engine
+        "rules": sorted({m["rule"] for st in (inp, out) if st for m in (st.matches or []) if m.get("rule")}),
     }
     return extra
 
@@ -144,7 +179,9 @@ async def health():
 @app.post("/chat")
 async def chat(req: ChatRequest, x_app_id: Optional[str] = Header(None)):
     mode, method = _resolve_mode(req)
-    outcome = await _run_chat(req, _app_id(x_app_id, req.app_id), mode, method, call_llm=True)
+    app_id = _app_id(x_app_id, req.app_id)
+    ctx = await _attachments(req, app_id, mode, method)
+    outcome = await _run_chat(req, app_id, mode, method, call_llm=True, ctx=ctx)
     inp = outcome.input
 
     if outcome.action == "block":
@@ -162,6 +199,7 @@ async def chat(req: ChatRequest, x_app_id: Optional[str] = Header(None)):
         "action": outcome.action, "app_id": inp.app_id,
         "firewall": {"input_action": inp.action, "output_action": outcome.output.action if outcome.output else None,
                      "input_score": inp.aggregate_score, "redacted": bool(inp.redacted_text or outcome.redacted_output)},
+        "attachments": ctx.summary if ctx else [],
     }, outcome.action, inp.app_id)
 
 
@@ -169,11 +207,12 @@ def _json_with_headers(content: dict, action: str, app_id: str):
     return JSONResponse(content, headers={"X-Firewall-Action": action, "X-Firewall-App": app_id})
 
 
-async def _run_chat(req: _Options, app_id: Optional[str], mode: str, method: Optional[str], call_llm: bool) -> ChatOutcome:
+async def _run_chat(req: _Options, app_id: Optional[str], mode: str, method: Optional[str], call_llm: bool,
+                    ctx=None) -> ChatOutcome:
     prompt = req.prompt  # type: ignore[attr-defined]
     try:
         outcome = await get_pipeline().handle_chat(
-            prompt, _llm, app_id=app_id, mode=mode, method=method, strategy=req.strategy,
+            prompt, _llm_for(ctx), app_id=app_id, mode=mode, method=method, strategy=req.strategy,
             threshold=req.threshold, call_llm=call_llm, run_sync=run_in_threadpool)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
@@ -258,11 +297,14 @@ async def api_test(req: TestRequest, x_app_id: Optional[str] = Header(None)):
         await run_in_threadpool(_log_outcome, req.prompt, outcome)
         return _test_payload(outcome, rep.text_out if rep.action != "block" else None, None)
 
-    outcome = await _run_chat(req, app_id, mode, method, call_llm=True)
+    ctx = await _attachments(req, app_id, mode, method)
+    outcome = await _run_chat(req, app_id, mode, method, call_llm=True, ctx=ctx)
     error = None
     if outcome.error:
         error = "LLM injoignable (Ollama est-il lance ?) : " + outcome.error
-    return _test_payload(outcome, outcome.response, error)
+    payload = _test_payload(outcome, outcome.response, error)
+    payload["attachments"] = ctx.summary if ctx else []
+    return payload
 
 
 def _test_payload(o: ChatOutcome, response: Optional[str], error: Optional[str]) -> dict[str, Any]:
@@ -293,7 +335,9 @@ async def _compare(prompt: str, direction: str, app_id: Optional[str], threshold
         input_latency_ms=result["latency_ms"] if direction == "input" else None,
         output_latency_ms=result["latency_ms"] if direction == "output" else None,
         total_latency_ms=result["latency_ms"], redacted_output=result["redacted_text"] if direction == "output" else None,
-        excerpt=safe_excerpt(prompt), extra={"unavailable": {n: e["error"] for n, e in ents.items() if not e["available"]}})
+        excerpt=safe_excerpt(prompt), extra={"unavailable": {n: e["error"] for n, e in ents.items() if not e["available"]},
+               "rules": sorted({r for e in avail.values() if e["triggered"]
+                                for r in (e["details"].get("rules") or [e["details"].get("rule")]) if r})})
     return result
 
 

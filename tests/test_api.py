@@ -174,7 +174,7 @@ def test_policies_endpoints_and_reload(env, monkeypatch, tmp_path):
 def test_dashboard_served_with_method_selector(env):
     c, _, _ = env
     html = c.get("/").text
-    assert "Plateforme de test" in html
+    assert "Bac à sable" in html
     for needle in ["all_comparison", "ml_classifier", "llm_guard", "embeddings", "llm_judge", "secrets_pii", "policy",
                    "f-all", "f-action", "f-app", "/api/compare", "/api/test", "METHOD"]:
         assert needle in html, needle

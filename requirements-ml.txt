@@ -7,3 +7,6 @@ sentence-transformers>=3.0  # embeddings
 faiss-cpu>=1.8              # index de similarite (repli NumPy si absent)
 llm-guard>=0.3.14           # llm_guard (impose ses propres versions de transformers/torch : voir README)
 matplotlib>=3.8             # optionnel : scripts/evaluate.py --plot
+# OCR des images / PDF scannes (sans OCR : fichiers marques "non analysables", cf. on_unscannable)
+rapidocr-onnxruntime>=1.3   # OCR 100% pip (aucun binaire) ; alternative : pytesseract + Tesseract
+pypdfium2>=4.30             # rendu des pages de PDF scannes

@@ -3,7 +3,7 @@
 Variables d'environnement :
   LLM_GUARD_THRESHOLD   seuil interne du scanner, 0-1 (defaut 0.5)
   LLM_GUARD_MATCH_TYPE  full | sentence | truncate_tail | truncate_head_tail | chunks (defaut full)
-  LLM_GUARD_MODEL       laisse vide pour le modele par defaut de llm-guard
+  LLM_GUARD_MODEL       vide/v2 = DeBERTa v2 de ProtectAI (identique au classifieur ML) | v1 | v2-small
 
 Normalisation du score : llm-guard renvoie `(texte, is_valid, risk_score)`. La semantique exacte de
 `risk_score` varie selon les versions (-1 pour "valide" dans les anciennes, [0,1] ensuite), donc :
@@ -61,7 +61,11 @@ class LLMGuardDetector(BaseDetector):
         except ValueError:
             match_type = MatchType.FULL
         try:
-            return PromptInjection(threshold=self.scanner_threshold, match_type=match_type)
+            import llm_guard.input_scanners.prompt_injection as pi
+            # LLM_GUARD_MODEL : v2 (defaut, = meme modele que le classifieur ML !) | v1 | v2-small
+            choice = os.environ.get("LLM_GUARD_MODEL", "").strip().lower()
+            model = {"v1": pi.V1_MODEL, "v2-small": pi.V2_SMALL_MODEL}.get(choice)
+            return PromptInjection(threshold=self.scanner_threshold, match_type=match_type, **({"model": model} if model else {}))
         except Exception as exc:                     # noqa: BLE001 - echec de chargement du modele
             raise DetectorUnavailable(
                 f"llm-guard: chargement du modele impossible ({type(exc).__name__}: {str(exc)[:160]})") from exc
